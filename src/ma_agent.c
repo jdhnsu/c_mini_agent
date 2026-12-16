@@ -2,6 +2,9 @@
  * Sans-I/O: requests are pulled, responses are pushed. Zero malloc. */
 #include "mini_agent.h"
 #include <string.h>
+#ifdef MA_ENABLE_PROVIDERS
+#include "ma_prov.h"
+#endif
 
 /* ------------------------------ event ring ------------------------------ */
 
@@ -65,11 +68,13 @@ static void draft_append(ma_agent *a, uint8_t *buf, uint32_t cap,
     *len += n;
 }
 
-/* ------------------------------ SSE callbacks --------------------------- */
+/* --------------------- normalized response injection -------------------- */
+/* Public typed entry points. The OpenAI SSE parser and the protocol adapters
+ * (Anthropic / Gemini) both feed decoded deltas through these, so the core
+ * state machine is provider-agnostic and there is no SSE re-parse overhead. */
 
-static void cb_content(void *user, const uint8_t *d, uint32_t len)
+void ma_agent_on_content(ma_agent *a, const uint8_t *d, uint32_t len)
 {
-    ma_agent *a = (ma_agent *)user;
     if (a->err) return;
     draft_append(a, a->draft.content, a->draft.content_cap,
                  &a->draft.content_len, d, len);
@@ -77,51 +82,40 @@ static void cb_content(void *user, const uint8_t *d, uint32_t len)
         agent_fail(a, MA_ERR_FULL);
 }
 
-static void cb_tool_id(void *user, uint32_t idx, const uint8_t *d, uint32_t len)
+void ma_agent_on_tool_id(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len)
 {
-    ma_agent *a = (ma_agent *)user;
     if (a->err || idx >= MA_MAX_TOOL_CALLS) return;
     draft_append(a, a->draft.tc[idx].id, a->draft.tc[idx].id_cap,
                  &a->draft.tc[idx].id_len, d, len);
     if (a->draft.tc_count <= idx) a->draft.tc_count = (uint8_t)(idx + 1);
 }
 
-static void cb_tool_name(void *user, uint32_t idx, const uint8_t *d, uint32_t len)
+void ma_agent_on_tool_name(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len)
 {
-    ma_agent *a = (ma_agent *)user;
     if (a->err || idx >= MA_MAX_TOOL_CALLS) return;
     draft_append(a, a->draft.tc[idx].name, a->draft.tc[idx].name_cap,
                  &a->draft.tc[idx].name_len, d, len);
     if (a->draft.tc_count <= idx) a->draft.tc_count = (uint8_t)(idx + 1);
 }
 
-static void cb_tool_args(void *user, uint32_t idx, const uint8_t *d, uint32_t len)
+void ma_agent_on_tool_args(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len)
 {
-    ma_agent *a = (ma_agent *)user;
     if (a->err || idx >= MA_MAX_TOOL_CALLS) return;
     draft_append(a, a->draft.tc[idx].args, a->draft.tc[idx].args_cap,
                  &a->draft.tc[idx].args_len, d, len);
     if (a->draft.tc_count <= idx) a->draft.tc_count = (uint8_t)(idx + 1);
 }
 
-static void cb_finish(void *user, const uint8_t *d, uint32_t len)
+void ma_agent_on_finish(ma_agent *a, const uint8_t *d, uint32_t len)
 {
-    ma_agent *a = (ma_agent *)user;
     if (a->err) return;
     if (a->fin_len + len > sizeof(a->fin_buf)) { agent_fail(a, MA_ERR_PROTO); return; }
     memcpy(a->fin_buf + a->fin_len, d, len);
     a->fin_len = (uint8_t)(a->fin_len + len);
 }
 
-static void cb_prompt(void *user, int64_t v)
-{
-    ((ma_agent *)user)->prompt_tokens = v;
-}
-
-static void cb_completion(void *user, int64_t v)
-{
-    ((ma_agent *)user)->completion_tokens = v;
-}
+void ma_agent_on_prompt_tokens(ma_agent *a, int64_t v)  { a->prompt_tokens = v; }
+void ma_agent_on_completion_tokens(ma_agent *a, int64_t v) { a->completion_tokens = v; }
 
 static void finalize_turn(ma_agent *a)
 {
@@ -159,19 +153,27 @@ static void finalize_turn(ma_agent *a)
     }
 }
 
-static void cb_done(void *user)
+void ma_agent_on_done(ma_agent *a) { finalize_turn(a); }
+void ma_agent_on_error(ma_agent *a, ma_status st) { agent_fail(a, st); }
+bool ma_agent_event_room(ma_agent *a, uint32_t need)
 {
-    finalize_turn((ma_agent *)user);
+    return a->event_cap - a->ev_count >= need;
 }
 
-static void cb_error(void *user, ma_status st)
-{
-    agent_fail((ma_agent *)user, st);
-}
+/* trampolines adapting the typed API to the ma_sse_cb (void* user) shape */
+static void t_content(void *u, const uint8_t *d, uint32_t n) { ma_agent_on_content((ma_agent *)u, d, n); }
+static void t_tool_id(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_id((ma_agent *)u, i, d, n); }
+static void t_tool_name(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_name((ma_agent *)u, i, d, n); }
+static void t_tool_args(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_args((ma_agent *)u, i, d, n); }
+static void t_finish(void *u, const uint8_t *d, uint32_t n) { ma_agent_on_finish((ma_agent *)u, d, n); }
+static void t_prompt(void *u, int64_t v) { ma_agent_on_prompt_tokens((ma_agent *)u, v); }
+static void t_completion(void *u, int64_t v) { ma_agent_on_completion_tokens((ma_agent *)u, v); }
+static void t_done(void *u) { ma_agent_on_done((ma_agent *)u); }
+static void t_error(void *u, ma_status st) { ma_agent_on_error((ma_agent *)u, st); }
 
 static const ma_sse_cb agent_sse_cb = {
-    cb_content, cb_tool_id, cb_tool_name, cb_tool_args,
-    cb_finish, cb_prompt, cb_completion, cb_done, cb_error, ev_room
+    t_content, t_tool_id, t_tool_name, t_tool_args,
+    t_finish, t_prompt, t_completion, t_done, t_error, ev_room
 };
 
 /* ------------------------------ init / reset ---------------------------- */
@@ -199,12 +201,24 @@ ma_status ma_agent_init(ma_agent *a, const ma_agent_cfg *cfg)
     a->tools.defs = cfg->tools;
     a->tools.count = cfg->tool_count;
     a->model = cfg->model;
+    a->max_tokens = cfg->max_tokens > 0 ? cfg->max_tokens : 1024;
     a->tool_out = cfg->tool_out;
     a->tool_out_cap = cfg->tool_out_cap;
     a->events = cfg->events;
     a->event_cap = cfg->event_cap;
     ma_fifo_init(&a->req, cfg->req_buf, cfg->req_cap);
     ma_sse_init(&a->sse, cfg->line_buf, cfg->line_cap, &agent_sse_cb, a);
+    a->protocol = cfg->protocol;
+    a->prov = cfg->prov;
+    if (a->protocol > MA_PROTO_GEMINI) return MA_ERR_INVAL;
+#ifdef MA_ENABLE_PROVIDERS
+    if (a->protocol != MA_PROTO_OPENAI) {
+        if (!a->prov) return MA_ERR_INVAL;
+        ma_pstream_init(a->prov, a->protocol, cfg->line_buf, cfg->line_cap, a);
+    }
+#else
+    if (a->protocol != MA_PROTO_OPENAI) return MA_ERR_INVAL;
+#endif
 
     /* carve draft staging: 50% content, 4 slots x (id 64 + name 64 + args) */
     half = cfg->draft_cap / 2;
@@ -226,6 +240,9 @@ void ma_agent_reset(ma_agent *a)
 {
     ma_ctx_clear(&a->ctx);
     ma_sse_reset(&a->sse);
+#ifdef MA_ENABLE_PROVIDERS
+    if (a->prov) ma_pstream_reset(a->prov);
+#endif
     a->req.rd = 0;
     a->req.count = 0;
     a->draft.content_len = 0;
@@ -277,6 +294,9 @@ ma_status ma_agent_user(ma_agent *a, const uint8_t *text, uint32_t len)
     memset(&a->b, 0, sizeof(a->b));
     a->req.rd = 0; a->req.count = 0;
     ma_sse_reset(&a->sse);
+#ifdef MA_ENABLE_PROVIDERS
+    if (a->prov) ma_pstream_reset(a->prov);
+#endif
     a->state = MA_STATE_BUILD_REQ;
     return MA_OK;
 }
@@ -297,6 +317,13 @@ uint32_t ma_agent_feed_response(ma_agent *a, const uint8_t *data, uint32_t len)
 {
     uint32_t n;
     if (a->state != MA_STATE_AWAIT_RESP || a->err) return 0;
+#ifdef MA_ENABLE_PROVIDERS
+    if (a->protocol != MA_PROTO_OPENAI && a->prov) {
+        n = ma_pstream_feed(a->prov, data, len);
+        a->bytes_in += n;
+        return n;
+    }
+#endif
     n = ma_sse_feed(&a->sse, data, len);
     a->bytes_in += n;
     return n;
@@ -372,6 +399,9 @@ static void exec_one_tool(ma_agent *a)
         a->fin_len = 0;
         a->finalized = 0;
         ma_sse_reset(&a->sse);
+#ifdef MA_ENABLE_PROVIDERS
+        if (a->prov) ma_pstream_reset(a->prov);
+#endif
         a->state = MA_STATE_BUILD_REQ;
     }
 }

@@ -12,9 +12,16 @@
  *   so a pause never splits an escape sequence.
  */
 #include "mini_agent.h"
+#include "ma_jw.h"
 #include <string.h>
+#ifdef MA_ENABLE_PROVIDERS
+#include "ma_prov.h"
+#endif
 
-enum { B_MODEL_KEY = 0, B_MODEL_VAL, B_STREAM, B_SYS, B_MSGS, B_TOOLS, B_END, B_DONE };
+enum {
+    B_MODEL_KEY = 0, B_MODEL_VAL, B_STREAM, B_MAX_TOKENS,
+    B_SYS, B_MSGS, B_TOOLS, B_END, B_DONE
+};
 
 static int put_lit(ma_agent *a, const char *s)
 {
@@ -102,6 +109,11 @@ static int put_quoted(ma_agent *a, const uint8_t *s, uint32_t len, uint32_t *pos
 ma_status ma_req_build(ma_agent *a)
 {
     const uint8_t *text = a->ctx.arena.buf;
+
+#ifdef MA_ENABLE_PROVIDERS
+    if (a->protocol == MA_PROTO_ANTHROPIC) return ma_req_anthropic(a);
+    if (a->protocol == MA_PROTO_GEMINI) return ma_req_gemini(a);
+#endif
 
     for (;;) {
         switch (a->b.phase) {
@@ -259,9 +271,18 @@ ma_status ma_req_build(ma_agent *a)
             break;
 
         case B_END:
+            LIT(",\"max_tokens\":");
+            a->b.phase = B_MAX_TOKENS;
+            break;
+
+        case B_MAX_TOKENS: {
+            ma_jw w;
+            ma_jw_init(&w, &a->req);
+            if (!ma_jw_int(&w, a->max_tokens)) return MA_AGAIN;
             LIT("}");
             a->b.phase = B_DONE;
             return MA_OK;
+        }
 
         default: /* B_DONE */
             return MA_OK;

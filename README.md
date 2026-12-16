@@ -4,8 +4,8 @@
 与 **边缘 MCU（ESP32 / STM32）**。采用 **Sans-I/O** 架构：核心与网络彻底解耦，
 通过“推-拉”接口交互，全部内存由外部注入，**零 malloc**。
 
-当前为**第一阶段**：纯 C 核心 + 离线 Mock 闭环（不含网络层）。网络适配在第二阶段
-通过极简平台抽象 `connect/send/recv/close/millis` 接入。
+当前核心为纯 Sans-I/O C99，并已包含可裁剪的 OpenAI / Anthropic / Gemini
+协议适配层和 Linux `libcurl` HTTPS 宿主。核心静态库仍不依赖 OS 或网络库。
 
 ## 特性
 
@@ -18,6 +18,10 @@
 - **上下文管理器**：滑动窗口淘汰，`tool_call`/`tool_result` **成对淘汰**，系统提示常驻。
 - **事件器**：定长事件环 + 背压，不丢数据。
 - **工具管理器**：编译期静态注册（Schema 进 Flash/RODATA），失败自动喂回模型恢复。
+- **Provider 兼容层**：统一三大协议的请求、SSE/JSON 增量和工具调用。
+- **通用配置**：纯 C 解析 INI 风格 profile；MCU 可直接读取 Flash 中的配置文本。
+- **Linux 流式传输**：复用 libcurl 连接，流式上传 FIFO、流式推送 SSE，不物化
+  完整请求/响应。
 - **三条红线**：零隐式依赖 / 严控栈空间（最深链 ~1.2KB）/ 定宽整数 + unsigned char。
 
 ## 构建与测试
@@ -26,6 +30,8 @@
 make test     # 编译并运行全部测试（ASan + UBSan）
 make bench    # 性能基准（vs jsmn / cJSON，需 third_party/）
 make          # 静态库 build/libminiagent.a
+make api-client # Linux HTTPS 客户端（需要 libcurl development headers）
+make test-http  # 本机 Mock HTTP，覆盖三种 provider
 make clean
 ```
 
@@ -71,9 +77,51 @@ docs/      DESIGN.md（Input/Output/State + 四子系统设计 + 约束）
 loop 循环 / 事件器 / 工具管理器 / 上下文管理器四子系统、JSON 解析器三层设计、
 栈预算、性能诚实口径、第二阶段平台接口。
 
-## 第二阶段（待接入）
+## Provider 配置与真实调用
 
-围绕 `connect/send/recv/close/millis` 分别对接：
-- 桌面：POSIX socket / Winsock2 + OpenSSL，或 libcurl。
+配置可保存为 `mini_agent.ini`，或通过 `MA_CONFIG` 指定路径：
+
+```ini
+[openai]
+protocol = openai
+base_url = https://api.openai.com
+model = gpt-4o-mini
+api_key_env = OPENAI_API_KEY
+max_tokens = 1024
+
+[anthropic]
+protocol = anthropic
+base_url = https://api.anthropic.com
+model = claude-sonnet-4-5
+api_key_env = ANTHROPIC_API_KEY
+
+[gemini]
+protocol = gemini
+base_url = https://generativelanguage.googleapis.com
+model = gemini-2.5-flash
+api_key_env = GEMINI_API_KEY
+```
+
+`protocol=openai` 也可用于 OpenRouter、DeepSeek、Azure 或私有兼容网关。使用
+`path` 改请求路径，`auth_header` / `auth_prefix` 改鉴权方式，并可重复
+`header = Name: value`（最多 4 个）。路径中的 `{model}` 会被替换；Gemini 默认
+端点为 `/v1beta/models/{model}:streamGenerateContent?alt=sse`。
+
+```sh
+export OPENAI_API_KEY=...
+make api-client
+./build/api_client openai "用一句话介绍你自己"
+```
+
+MCU 无需文件系统：将同一格式作为 `const char[]` 放进 Flash，直接调用
+`ma_config_parse()`；仅 `ma_config_host.*` 与 `ma_http_linux.*` 是宿主代码。
+
+完整样例见 `mini_agent.example.ini`。
+
+## 后续平台扩展
+
+围绕同一 profile / endpoint / Sans-I/O agent 接入：
+- Linux：已实现 `ma_http_linux`（libcurl）。
+- Windows / macOS：复用 libcurl，或适配 WinHTTP / Secure Transport。
 - MCU：lwIP + Mbed TLS / BearSSL（裁剪 CA 与 TLS 缓冲）；超低内存芯片可经局域网
   代理网关卸载 TLS 与托管 API Key。

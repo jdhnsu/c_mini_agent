@@ -1,1 +1,5 @@
 build/
+*.o
+*.a
+*.su
+mini_agent.ini

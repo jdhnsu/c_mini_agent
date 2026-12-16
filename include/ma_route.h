@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define MA_ROUTE_MAX_PATHS 10
+#define MA_ROUTE_MAX_PATHS 16
 #define MA_ROUTE_MAX_STEPS 8
 
 typedef enum { MA_RS_KEY = 0, MA_RS_INDEX, MA_RS_ANY_INDEX } ma_route_stepkind;

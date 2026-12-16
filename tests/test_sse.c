@@ -172,6 +172,38 @@ static void test_fast_fallback(void)
     }
 }
 
+/* Randomized fragmentation fuzz: feed the same stream with random chunk sizes
+ * (1..13 bytes) across many seeds; extracted fields must always match. This
+ * stresses cross-packet truncation mid-token / mid-escape / mid-UTF-8. */
+static void test_random_fragmentation(void)
+{
+    const uint8_t want_content[] = "Hello \xe4\xb8\x96\xe7\x95\x8c\xf0\x9f\x98\x80";
+    const char *want_args = "{\"city\":\"Beijing\"}";
+    uint32_t seed = 12345;
+    for (int trial = 0; trial < 300; trial++) {
+        uint8_t line[512];
+        ma_sse s;
+        sctx c;
+        uint32_t len = (uint32_t)strlen(stream), off = 0;
+        memset(&c, 0, sizeof(c));
+        ma_sse_init(&s, line, sizeof(line), &cb, &c);
+        while (off < len) {
+            seed = seed * 1103515245u + 12345u;
+            uint32_t slice = 1 + (seed >> 16) % 13;
+            uint32_t n = slice < len - off ? slice : len - off;
+            uint32_t got = ma_sse_feed(&s, (const uint8_t *)stream + off, n);
+            CHECK(got == n);
+            CHECK(!c.err);
+            off += n;
+        }
+        CHECK(c.content_len == sizeof(want_content) - 1);
+        CHECK(memcmp(c.content, want_content, c.content_len) == 0);
+        CHECK(c.args_len == strlen(want_args) && memcmp(c.args, want_args, c.args_len) == 0);
+        CHECK(c.fin_len == 10 && memcmp(c.fin, "tool_calls", 10) == 0);
+        CHECK(c.done == 1 && c.err == 0);
+    }
+}
+
 int main(void)
 {
     test_stream();
@@ -179,6 +211,7 @@ int main(void)
     test_line_overflow();
     test_bad_json();
     test_fast_fallback();
+    test_random_fragmentation();
     if (fails) { printf("test_sse: %d FAILURES\n", fails); return 1; }
     printf("test_sse: all passed\n");
     return 0;

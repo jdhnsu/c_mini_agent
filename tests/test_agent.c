@@ -204,7 +204,7 @@ static const uint8_t sysprompt[] = "You are a helpful assistant.";
         sysprompt, sizeof(sysprompt) - 1, "mock-model", \
         tools, 2, name##_toolout, 512, \
         name##_draft, 4096, name##_req, reqcap, \
-        name##_line, 512, name##_events, evcap }
+        name##_line, 512, name##_events, evcap, 0, NULL, 0 }
 
 FIXTURE(big, 32, 8192, 4096, 64);
 FIXTURE(big2, 32, 8192, 4096, 64);
@@ -236,6 +236,7 @@ static void test_full_loop(void)
     /* round 1 request: system + user + tools + stream */
     CHECK(strstr(o.req[0], "You are a helpful assistant.") != NULL);
     CHECK(strstr(o.req[0], "\"stream\":true") != NULL);
+    CHECK(strstr(o.req[0], "\"max_tokens\":1024") != NULL);
     CHECK(strstr(o.req[0], "\"name\":\"get_weather\"") != NULL);
     CHECK(strstr(o.req[0], "\"required\":[\"city\"]") != NULL);
     /* round 2 request: assistant tool_calls + paired tool result */

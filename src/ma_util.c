@@ -16,6 +16,8 @@ const char *ma_status_str(ma_status s)
     case MA_ERR_TOOL:     return "tool-failed";
     case MA_ERR_BUSY:     return "busy";
     case MA_ERR_PROTO:    return "protocol-error";
+    case MA_ERR_NET:      return "network-error";
+    case MA_ERR_HTTP:     return "http-error";
     default:              return "unknown";
     }
 }

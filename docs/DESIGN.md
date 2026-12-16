@@ -231,7 +231,7 @@
 最深调用链（结构遍历 + 解码）≈ **1.2 KB**，含 SSE/agent 帧后仍 < 2 KB，
 满足 2KB~4KB 小栈。`MA_FAST_DEC_SIZE` 可进一步裁剪；JSON 解析无递归。
 
-## 8. 第二阶段：平台兼容层接口（预留）
+## 8. 平台兼容层
 
 核心已就绪，平台侧只需实现：
 
@@ -245,7 +245,11 @@ typedef struct {
 } ma_platform;
 ```
 
-* 桌面：POSIX socket / Winsock2 + OpenSSL，或封装 libcurl。
+* `ma_config.c`、`ma_prov.c`、`ma_req_prov.c` 仍是纯 C；profile 可从 MCU Flash
+  文本解析，provider JSON 直接进入核心统一事件入口，不做 canonical JSON 中转。
+* Linux 已实现 `ma_http_linux`：`CURLOPT_READFUNCTION` 从 agent FIFO 分块上传，
+  `CURLOPT_WRITEFUNCTION` 把 SSE 分片回灌；事件环背压会先排空再重试解析。
+* 其他桌面端可复用同一 endpoint/header 生成规则并接 libcurl / WinHTTP。
 * MCU：lwIP + Mbed TLS / BearSSL（裁剪 CA 与 TLS 缓冲）；超低内存芯片可经局域网
   代理网关卸载 TLS 与托管 API Key。
 * 宿主循环：`step → read_request → send → recv → feed_response → poll_event`。

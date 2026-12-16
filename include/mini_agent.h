@@ -117,6 +117,10 @@ typedef struct {
     uint32_t        line_cap;
     ma_event       *events;
     uint32_t        event_cap;
+    /* protocol dialect (compat layer). Default openai; prov may be NULL then. */
+    uint8_t         protocol;        /* ma_protocol                       */
+    struct ma_pstream *prov;         /* injected provider parser or NULL  */
+    int32_t         max_tokens;      /* <=0 -> default 1024               */
 } ma_agent_cfg;
 
 /* ------------------------------- middle STATE -----------------------------
@@ -128,6 +132,8 @@ typedef struct ma_agent {
     ma_ctx    ctx;
     ma_tools  tools;
     ma_sse    sse;
+    uint8_t   protocol;              /* ma_protocol dialect               */
+    struct ma_pstream *prov;         /* provider response parser or NULL  */
     ma_fifo   req;                   /* request body bytes awaiting send */
     ma_draft  draft;                 /* streaming assistant assembly     */
     /* wiring */
@@ -136,6 +142,7 @@ typedef struct ma_agent {
     uint8_t  *tool_out;
     uint32_t  tool_out_cap;
     const char *model;
+    int32_t   max_tokens;            /* generation cap (anthropic/gemini) */
     /* turn state */
     uint8_t   state;                 /* ma_state                         */
     uint8_t   err;                   /* sticky ma_status, 0 = none       */
@@ -180,6 +187,19 @@ ma_status ma_agent_step(ma_agent *a);
 bool      ma_agent_poll_event(ma_agent *a, ma_event *out);
 
 ma_state  ma_agent_get_state(const ma_agent *a);
+
+/* Normalized response injection (used by protocol adapters; the OpenAI SSE
+ * path uses these internally too). Only meaningful while AWAIT_RESP. */
+void ma_agent_on_content(ma_agent *a, const uint8_t *d, uint32_t len);
+void ma_agent_on_tool_id(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);
+void ma_agent_on_tool_name(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);
+void ma_agent_on_tool_args(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);
+void ma_agent_on_finish(ma_agent *a, const uint8_t *d, uint32_t len);
+void ma_agent_on_prompt_tokens(ma_agent *a, int64_t v);
+void ma_agent_on_completion_tokens(ma_agent *a, int64_t v);
+void ma_agent_on_done(ma_agent *a);
+void ma_agent_on_error(ma_agent *a, ma_status st);
+bool ma_agent_event_room(ma_agent *a, uint32_t need);
 ma_status ma_agent_get_error(const ma_agent *a);
 
 /* Internal (shared with ma_req.c): push one event, splitting long payloads. */
