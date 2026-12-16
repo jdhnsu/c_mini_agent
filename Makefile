@@ -1,18 +1,19 @@
 CC      ?= cc
 CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -O2
-CPPFLAGS = -Iinclude -DMA_ENABLE_PROVIDERS
+CPPFLAGS = -Iinclude -Ithird_party/termbox2 -DMA_ENABLE_PROVIDERS
 PURE_CORE = src/ma_json.c src/ma_route.c src/ma_fast.c src/ma_sse.c src/ma_buf.c src/ma_ctx.c \
             src/ma_tools.c src/ma_req.c src/ma_agent.c src/ma_util.c
 COMPAT = src/compat/ma_config.c src/compat/ma_jw.c \
          src/compat/ma_prov.c src/compat/ma_req_prov.c
 CORE = $(PURE_CORE) $(COMPAT)
 LINUX = src/platform/linux/ma_config_host.c src/platform/linux/ma_http_linux.c
+TUI = src/tui/ma_tui.c src/platform/linux/ma_tui_terminal.c
 SAN = -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
 TESTS = test_json test_sse test_ctx test_agent test_config test_prov
 CURL_CFLAGS ?= $(shell pkg-config --cflags libcurl 2>/dev/null)
 CURL_LIBS   ?= $(shell pkg-config --libs libcurl 2>/dev/null || printf '%s' '-lcurl')
 
-.PHONY: all test bench example api-client test-http clean
+.PHONY: all test bench example api-client tui test-http clean
 
 all: build/libminiagent.a
 
@@ -54,6 +55,14 @@ api-client: build/api_client
 
 test-http: build/api_client
 	python3 tests/test_http_mock.py
+
+build/mini-agent-tui: examples/tui_linux.c $(CORE) $(LINUX) $(TUI) \
+                      $(wildcard include/*.h)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(CPPFLAGS) $(CURL_CFLAGS) examples/tui_linux.c $(CORE) \
+		$(LINUX) $(TUI) $(CURL_LIBS) -o $@
+
+tui: build/mini-agent-tui
 
 clean:
 	rm -rf build

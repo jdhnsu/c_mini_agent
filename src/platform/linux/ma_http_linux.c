@@ -14,6 +14,21 @@ typedef struct {
     int abort_response;
 } ma_http_ctx;
 
+typedef struct {
+    CURLM *multi;
+    ma_agent *agent;
+    const ma_profile *profile;
+    ma_http_event_cb on_event;
+    void *event_user;
+    ma_http_result *result;
+    ma_http_ctx ctx;
+    struct curl_slist *headers;
+    char error[CURL_ERROR_SIZE];
+    int in_transfer;
+    int cancelled;
+    ma_status status;
+} ma_http_async;
+
 static void set_message(ma_http_result *result, const char *message)
 {
     if (!result) return;
@@ -236,8 +251,208 @@ ma_status ma_http_linux_init(ma_http_linux *client)
 void ma_http_linux_close(ma_http_linux *client)
 {
     if (!client) return;
+    ma_http_linux_cancel(client);
     if (client->handle) curl_easy_cleanup((CURL *)client->handle);
     memset(client, 0, sizeof(*client));
+}
+
+static ma_status async_configure(ma_http_linux *client)
+{
+    ma_http_async *p = (ma_http_async *)client->internal;
+    CURL *curl = (CURL *)client->handle;
+    char url[MA_CFG_URL_BUILT_MAX];
+    char auth[MA_CFG_HDR_LINE_MAX * 2];
+    uint32_t i;
+    int have_anthropic_version = 0;
+    ma_status st;
+
+    st = ma_profile_endpoint(p->profile, url, sizeof(url));
+    if (st != MA_OK) return st;
+    if (p->in_transfer) {
+        curl_multi_remove_handle(p->multi, curl);
+        p->in_transfer = 0;
+    }
+    curl_slist_free_all(p->headers);
+    p->headers = NULL;
+    memset(&p->ctx, 0, sizeof(p->ctx));
+    p->ctx.agent = p->agent;
+    p->ctx.on_event = p->on_event;
+    p->ctx.event_user = p->event_user;
+    p->ctx.result = p->result;
+    p->ctx.status = MA_OK;
+    memset(p->error, 0, sizeof(p->error));
+
+    curl_easy_reset(curl);
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+    curl_easy_setopt(curl, CURLOPT_READFUNCTION, upload_cb);
+    curl_easy_setopt(curl, CURLOPT_READDATA, &p->ctx);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, response_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &p->ctx);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &p->ctx);
+    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, p->error);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS,
+                     p->profile->timeout_ms > 0 ? p->profile->timeout_ms : 60000L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "c-mini-agent/1");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    p->headers = add_header(p->headers, "Content-Type: application/json");
+    p->headers = add_header(p->headers, "Accept: text/event-stream");
+    if (p->profile->api_key[0] && p->profile->auth_header[0] &&
+        !p->profile->auth_query) {
+        int n = snprintf(auth, sizeof(auth), "%s: %s%s",
+                         p->profile->auth_header, p->profile->auth_prefix,
+                         p->profile->api_key);
+        if (n < 0 || (size_t)n >= sizeof(auth)) return MA_ERR_OVERFLOW;
+        p->headers = add_header(p->headers, auth);
+    }
+    for (i = 0; i < p->profile->extra_header_count; i++) {
+        if (header_prefix_eq(p->profile->extra_headers[i], "anthropic-version"))
+            have_anthropic_version = 1;
+        p->headers = add_header(p->headers, p->profile->extra_headers[i]);
+    }
+    if (p->profile->protocol == MA_PROTO_ANTHROPIC && !have_anthropic_version)
+        p->headers = add_header(p->headers, "anthropic-version: 2023-06-01");
+    if (!p->headers) return MA_ERR_NOMEM;
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, p->headers);
+    if (curl_multi_add_handle(p->multi, curl) != CURLM_OK) return MA_ERR_NET;
+    p->in_transfer = 1;
+    return MA_OK;
+}
+
+ma_status ma_http_linux_start(ma_http_linux *client, ma_agent *agent,
+                              const ma_profile *profile,
+                              ma_http_event_cb on_event, void *event_user,
+                              ma_http_result *result)
+{
+    ma_http_async *p;
+    if (!client || !client->handle || !agent || !profile) return MA_ERR_INVAL;
+    if (client->internal) return MA_ERR_BUSY;
+    p = (ma_http_async *)calloc(1, sizeof(*p));
+    if (!p) return MA_ERR_NOMEM;
+    p->multi = curl_multi_init();
+    if (!p->multi) { free(p); return MA_ERR_NOMEM; }
+    p->agent = agent;
+    p->profile = profile;
+    p->on_event = on_event;
+    p->event_user = event_user;
+    p->result = result;
+    p->status = MA_AGAIN;
+    client->internal = p;
+    if (result) memset(result, 0, sizeof(*result));
+    if (ma_agent_get_state(agent) != MA_STATE_BUILD_REQ) {
+        ma_http_linux_cancel(client);
+        return MA_ERR_STATE;
+    }
+    if (result) result->requests++;
+    p->status = async_configure(client);
+    if (p->status != MA_OK) {
+        ma_http_linux_cancel(client);
+        return p->status;
+    }
+    p->status = MA_AGAIN;
+    return MA_AGAIN;
+}
+
+static ma_status async_finish(ma_http_linux *client, CURLcode code)
+{
+    ma_http_async *p = (ma_http_async *)client->internal;
+    CURL *curl = (CURL *)client->handle;
+    if (!p) return MA_ERR_STATE;
+    curl_multi_remove_handle(p->multi, curl);
+    p->in_transfer = 0;
+    if (p->result) p->result->transport_code = (int)code;
+    if (p->cancelled) { p->status = MA_ERR_BUSY; return p->status; }
+    if (p->ctx.status != MA_OK) return p->ctx.status;
+    if (p->result && p->result->http_code >= 400) return MA_ERR_HTTP;
+    if (code != CURLE_OK) {
+        if (p->result)
+            set_message(p->result, p->error[0] ? p->error : curl_easy_strerror(code));
+        return MA_ERR_NET;
+    }
+    while (ma_agent_get_state(p->agent) == MA_STATE_EXEC_TOOLS) {
+        ma_status st = ma_agent_step(p->agent);
+        if (st == MA_OK || st == MA_AGAIN) {
+            ma_http_ctx events;
+            memset(&events, 0, sizeof(events));
+            events.agent = p->agent;
+            events.on_event = p->on_event;
+            events.event_user = p->event_user;
+            events.result = p->result;
+            if (!drain_events(&events)) return MA_ERR_NET;
+            continue;
+        }
+        return st;
+    }
+    if (ma_agent_get_state(p->agent) == MA_STATE_BUILD_REQ) {
+        if (p->result) {
+            p->result->requests++;
+            p->result->http_code = 0;
+            p->result->message[0] = '\0';
+        }
+        p->status = async_configure(client);
+        return p->status == MA_OK ? MA_AGAIN : p->status;
+    }
+    if (ma_agent_get_state(p->agent) == MA_STATE_IDLE) {
+        p->status = MA_OK;
+        return MA_OK;
+    }
+    if (p->result)
+        set_message(p->result, "provider stream ended before completion");
+    return MA_ERR_PROTO;
+}
+
+ma_status ma_http_linux_poll(ma_http_linux *client, uint32_t timeout_ms)
+{
+    ma_http_async *p;
+    int running = 0;
+    CURLMcode mc;
+    (void)timeout_ms;
+    if (!client || !client->internal) return MA_ERR_STATE;
+    p = (ma_http_async *)client->internal;
+    mc = curl_multi_perform(p->multi, &running);
+    if (mc != CURLM_OK) return MA_ERR_NET;
+    if (running) {
+        long msecs = timeout_ms > 100 ? 100 : (long)timeout_ms;
+        (void)curl_multi_poll(p->multi, NULL, 0, (int)msecs, NULL);
+    }
+    for (;;) {
+        int queued;
+        CURLMsg *msg = curl_multi_info_read(p->multi, &queued);
+        ma_status st;
+        if (!msg) break;
+        if (msg->msg != CURLMSG_DONE) continue;
+        st = async_finish(client, msg->data.result);
+        if (st != MA_AGAIN) p->status = st;
+        if (st != MA_AGAIN) return st;
+    }
+    return p->status == MA_OK ? MA_OK : MA_AGAIN;
+}
+
+bool ma_http_linux_active(const ma_http_linux *client)
+{
+    const ma_http_async *p;
+    if (!client || !client->internal) return false;
+    p = (const ma_http_async *)client->internal;
+    return p->status == MA_AGAIN;
+}
+
+void ma_http_linux_cancel(ma_http_linux *client)
+{
+    ma_http_async *p;
+    if (!client || !client->internal) return;
+    p = (ma_http_async *)client->internal;
+    p->cancelled = 1;
+    if (p->in_transfer)
+        curl_multi_remove_handle(p->multi, (CURL *)client->handle);
+    curl_slist_free_all(p->headers);
+    curl_multi_cleanup(p->multi);
+    free(p);
+    client->internal = NULL;
 }
 
 ma_status ma_http_linux_run(ma_http_linux *client, ma_agent *agent,

@@ -32,6 +32,7 @@ make bench    # 性能基准（vs jsmn / cJSON，需 third_party/）
 make          # 静态库 build/libminiagent.a
 make api-client # Linux HTTPS 客户端（需要 libcurl development headers）
 make test-http  # 本机 Mock HTTP，覆盖三种 provider
+make tui        # Linux 终端聊天界面
 make clean
 ```
 
@@ -113,7 +114,15 @@ api_key_env = GEMINI_API_KEY
 export OPENAI_API_KEY=...
 make api-client
 ./build/api_client openai "用一句话介绍你自己"
+
+# 交互式终端：
+./build/mini-agent-tui deepseek
 ```
+
+TUI 默认使用 `MA_PROFILE` 或 `deepseek` 等命令行 profile。交互过程中支持
+`Enter` 发送、`Alt+Enter` 换行、方向键调取输入历史、`PgUp/PgDn`
+滚动、`End` 回到最新消息、`Esc` 取消进行中的请求、`Ctrl+C` 退出。流式请求使用
+非阻塞 `curl_multi`，网络等待期间仍可处理键盘事件。
 
 MCU 无需文件系统：将同一格式作为 `const char[]` 放进 Flash，直接调用
 `ma_config_parse()`；`src/platform/` 下才是宿主与网络代码。
@@ -124,6 +133,11 @@ MCU 无需文件系统：将同一格式作为 `const char[]` 放进 Flash，直
 
 围绕同一 profile / endpoint / Sans-I/O agent 接入：
 - Linux：已实现 `ma_http_linux`（libcurl）。
+- Linux TUI：已实现 `mini-agent-tui`；Windows/macOS 终端后端目录已保留。
+- Linux TUI 使用内置的 [termbox2](third_party/termbox2/) cell-buffer 后端，
+  负责 Unicode 输入事件、resize、双缓冲绘制和终端恢复，不再手写 ANSI 重绘。
+- Assistant 消息支持轻量 Markdown：标题、列表、引用、粗体、行内/围栏代码、
+  链接和水平线；原始内容保留在 transcript 中。
 - Windows / macOS：复用 libcurl，或适配 WinHTTP / Secure Transport。
 - MCU：lwIP + Mbed TLS / BearSSL（裁剪 CA 与 TLS 缓冲）；超低内存芯片可经局域网
   代理网关卸载 TLS 与托管 API Key。

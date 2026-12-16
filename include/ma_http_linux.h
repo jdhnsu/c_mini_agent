@@ -18,7 +18,8 @@ extern "C" {
 typedef int (*ma_http_event_cb)(void *user, const ma_event *event);
 
 typedef struct {
-    void *handle;                  /* CURL* (kept opaque for platform header) */
+    void *handle;                  /* CURL* (legacy sync use) */
+    void *internal;                /* async request state */
 } ma_http_linux;
 
 typedef struct {
@@ -40,6 +41,17 @@ ma_status ma_http_linux_run(ma_http_linux *client, ma_agent *agent,
                             const ma_profile *profile,
                             ma_http_event_cb on_event, void *event_user,
                             ma_http_result *result);
+
+/* Non-blocking counterpart used by TUI event loops. start initializes the
+ * current agent turn; poll performs bounded libcurl work and emits events.
+ * MA_AGAIN means the request is still active. */
+ma_status ma_http_linux_start(ma_http_linux *client, ma_agent *agent,
+                              const ma_profile *profile,
+                              ma_http_event_cb on_event, void *event_user,
+                              ma_http_result *result);
+ma_status ma_http_linux_poll(ma_http_linux *client, uint32_t timeout_ms);
+void ma_http_linux_cancel(ma_http_linux *client);
+bool ma_http_linux_active(const ma_http_linux *client);
 
 #ifdef __cplusplus
 }
