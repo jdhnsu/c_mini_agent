@@ -1,9 +1,12 @@
 CC      ?= cc
 CFLAGS  ?= -std=c99 -Wall -Wextra -Werror -O2
 CPPFLAGS = -Iinclude -DMA_ENABLE_PROVIDERS
-CORE = src/ma_json.c src/ma_route.c src/ma_fast.c src/ma_sse.c src/ma_buf.c src/ma_ctx.c \
-       src/ma_tools.c src/ma_req.c src/ma_agent.c src/ma_util.c \
-       src/ma_config.c src/ma_jw.c src/ma_prov.c src/ma_req_prov.c
+PURE_CORE = src/ma_json.c src/ma_route.c src/ma_fast.c src/ma_sse.c src/ma_buf.c src/ma_ctx.c \
+            src/ma_tools.c src/ma_req.c src/ma_agent.c src/ma_util.c
+COMPAT = src/compat/ma_config.c src/compat/ma_jw.c \
+         src/compat/ma_prov.c src/compat/ma_req_prov.c
+CORE = $(PURE_CORE) $(COMPAT)
+LINUX = src/platform/linux/ma_config_host.c src/platform/linux/ma_http_linux.c
 SAN = -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1
 TESTS = test_json test_sse test_ctx test_agent test_config test_prov
 CURL_CFLAGS ?= $(shell pkg-config --cflags libcurl 2>/dev/null)
@@ -41,11 +44,11 @@ build/platform_loop: examples/platform_loop.c $(CORE) $(wildcard include/*.h)
 example: build/platform_loop
 	./build/platform_loop
 
-build/api_client: examples/api_client.c $(CORE) src/ma_config_host.c src/ma_http_linux.c \
+build/api_client: examples/api_client.c $(CORE) $(LINUX) \
                   $(wildcard include/*.h)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(CPPFLAGS) $(CURL_CFLAGS) examples/api_client.c $(CORE) \
-		src/ma_config_host.c src/ma_http_linux.c $(CURL_LIBS) -o $@
+		$(LINUX) $(CURL_LIBS) -o $@
 
 api-client: build/api_client
 

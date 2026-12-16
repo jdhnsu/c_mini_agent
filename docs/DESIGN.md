@@ -245,7 +245,7 @@ typedef struct {
 } ma_platform;
 ```
 
-* `ma_config.c`、`ma_prov.c`、`ma_req_prov.c` 仍是纯 C；profile 可从 MCU Flash
+* `src/compat/ma_config.c`、`ma_prov.c`、`ma_req_prov.c` 仍是纯 C；profile 可从 MCU Flash
   文本解析，provider JSON 直接进入核心统一事件入口，不做 canonical JSON 中转。
 * Linux 已实现 `ma_http_linux`：`CURLOPT_READFUNCTION` 从 agent FIFO 分块上传，
   `CURLOPT_WRITEFUNCTION` 把 SSE 分片回灌；事件环背压会先排空再重试解析。

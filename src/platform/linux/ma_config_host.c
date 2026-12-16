@@ -1,4 +1,4 @@
-/* ma_config_host.c - host-OS config helpers (file I/O + getenv). Host only. */
+/* platform/linux/ma_config_host.c - file and environment config helpers. */
 #include "ma_config_host.h"
 #include <stdio.h>
 #include <stdlib.h>

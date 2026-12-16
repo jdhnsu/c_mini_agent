@@ -1,4 +1,4 @@
-/* ma_http_linux.c - streaming Linux HTTPS adapter (libcurl host layer). */
+/* platform/linux/ma_http_linux.c - streaming HTTPS adapter (libcurl). */
 #include "ma_http_linux.h"
 #include <curl/curl.h>
 #include <stdio.h>

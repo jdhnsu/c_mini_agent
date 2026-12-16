@@ -1,7 +1,7 @@
 /*
  * ma_http_linux.h - Linux HTTPS host adapter backed by libcurl.
  *
- * This file and src/ma_http_linux.c are host-only. The Sans-I/O core remains
+ * This file and src/platform/linux/ma_http_linux.c are host-only. The core remains
  * OS-independent and does not link libcurl. The adapter streams the request
  * FIFO and provider SSE callbacks without materializing either body.
  */

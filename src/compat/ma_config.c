@@ -1,4 +1,4 @@
-/* ma_config.c - pure config parsing (string.h only). Runs on bare MCU. */
+/* compat/ma_config.c - pure config parsing. Runs on bare MCU. */
 #include "ma_config.h"
 #include <string.h>
 

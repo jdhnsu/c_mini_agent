@@ -21,7 +21,7 @@
  *   api_key_env = DEEPSEEK_API_KEY
  *
  * Parsing from memory is PURE (string.h only) so it runs on bare MCU. File and
- * environment helpers live in ma_config_host.c (host OS only).
+ * Environment helpers live in platform-specific host code.
  */
 #ifndef MA_CONFIG_H
 #define MA_CONFIG_H

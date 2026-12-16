@@ -1,4 +1,4 @@
-/* ma_jw.c - resumable JSON writer over a FIFO. Pure (string.h only). */
+/* compat/ma_jw.c - resumable JSON writer over a FIFO. Pure C. */
 #include "ma_jw.h"
 #include <string.h>
 

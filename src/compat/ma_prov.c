@@ -1,4 +1,4 @@
-/* ma_prov.c - Anthropic / Gemini SSE response parsers.
+/* compat/ma_prov.c - Anthropic / Gemini SSE response parsers.
  * Frame SSE lines, parse each data JSON with ma_json + ma_route, and feed the
  * core through the normalized ma_agent_on_* API. Pure (string.h only). */
 #include "ma_prov.h"

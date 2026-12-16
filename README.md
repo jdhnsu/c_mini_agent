@@ -63,7 +63,9 @@ for (;;) {
 
 ```
 include/   公共头（数据结构 + 字段约束注释）
-src/       核心实现（平台无关）
+src/       纯 C 核心实现
+src/compat/        Provider 协议、流式 JSON writer、纯配置解析
+src/platform/      OS/网络宿主实现（当前为 Linux/libcurl）
 tests/     test_json / test_sse / test_ctx / test_agent（ASan/UBSan）
 bench/     bench.c micro.c
 third_party/ jsmn.h cJSON.[ch]（仅基准基线）
@@ -114,7 +116,7 @@ make api-client
 ```
 
 MCU 无需文件系统：将同一格式作为 `const char[]` 放进 Flash，直接调用
-`ma_config_parse()`；仅 `ma_config_host.*` 与 `ma_http_linux.*` 是宿主代码。
+`ma_config_parse()`；`src/platform/` 下才是宿主与网络代码。
 
 完整样例见 `mini_agent.example.ini`。
 

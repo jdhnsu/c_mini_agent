@@ -1,4 +1,4 @@
-/* ma_req_prov.c - resumable Anthropic / Gemini request builders.
+/* compat/ma_req_prov.c - resumable Anthropic / Gemini request builders.
  * Walk the context window and emit provider wire format into a->req using the
  * shared ma_jw writer and the a->b cursor. No full request materialized. */
 #include "ma_prov.h"
