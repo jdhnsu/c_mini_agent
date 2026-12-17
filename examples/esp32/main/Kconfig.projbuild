@@ -1,0 +1,53 @@
+menu "c_mini_agent ESP32 Configuration"
+
+    config MA_WIFI_SSID
+        string "Default Wi-Fi SSID"
+        default ""
+        help
+            Default Wi-Fi SSID used if not overridden in NVS (/wifi command).
+
+    config MA_WIFI_PASSWORD
+        string "Default Wi-Fi Password"
+        default ""
+        help
+            Default Wi-Fi password used if not overridden in NVS (/wifi command).
+
+    config MA_DEFAULT_PROFILE
+        string "Default Profile Name"
+        default "deepseek"
+        help
+            Profile name from mini_agent.ini (e.g., deepseek, openai, anthropic, gemini).
+
+    config MA_API_KEY_OVERRIDE
+        string "Default API Key Override"
+        default ""
+        help
+            Optional literal API key override (takes precedence over mini_agent.ini,
+            overridden by NVS /key command).
+
+    config MA_BASE_URL_OVERRIDE
+        string "Default Base URL Override"
+        default ""
+        help
+            Optional base_url override (e.g. https://api.deepseek.com or http://192.168.1.10:8080).
+
+    config MA_MODEL_OVERRIDE
+        string "Default Model Override"
+        default ""
+        help
+            Optional model name override.
+
+    config MA_ENABLE_ANSI_UI
+        bool "Enable ANSI color serial UI"
+        default y
+        help
+            Use ANSI escape sequences for colored serial UI output. Disable for plain-text monitors.
+
+    config MA_QUIET_IDF_LOGS
+        bool "Suppress ESP-IDF INFO logs during serial chat"
+        default y
+        help
+            Raise default ESP_LOG threshold to WARN so background logs do not interleave
+            with streaming AI responses.
+
+endmenu

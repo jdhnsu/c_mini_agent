@@ -1,0 +1,39 @@
+if(ESP_PLATFORM)
+    idf_component_register(
+        SRCS
+            "src/ma_json.c"
+            "src/ma_route.c"
+            "src/ma_fast.c"
+            "src/ma_sse.c"
+            "src/ma_buf.c"
+            "src/ma_ctx.c"
+            "src/ma_tools.c"
+            "src/ma_req.c"
+            "src/ma_agent.c"
+            "src/ma_util.c"
+            "src/compat/ma_config.c"
+            "src/compat/ma_jw.c"
+            "src/compat/ma_prov.c"
+            "src/compat/ma_req_prov.c"
+            "src/compat/ma_tool_args.c"
+            "src/platform/esp32/ma_http_esp32.c"
+            "src/platform/esp32/ma_wifi_esp32.c"
+            "src/platform/esp32/ma_tools_esp32.c"
+            "src/platform/esp32/ma_serial_ui.c"
+        INCLUDE_DIRS
+            "include"
+        REQUIRES
+            esp_http_client
+            esp-tls
+            mbedtls
+            esp_wifi
+            esp_netif
+            esp_event
+            nvs_flash
+            esp_timer
+            esp_hw_support
+            esp_system
+            freertos
+    )
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC MA_ENABLE_PROVIDERS)
+endif()

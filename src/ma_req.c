@@ -50,7 +50,7 @@ static bool safe_byte(uint8_t c)
 
 static uint32_t encode_esc(uint8_t c, uint8_t *out)
 {
-    static const uint8_t hexd[16] = "0123456789abcdef";
+    static const uint8_t hexd[] = "0123456789abcdef";
     out[0] = (uint8_t)'\\';
     switch (c) {
     case '"':  out[1] = '"';  return 2;
