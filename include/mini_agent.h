@@ -70,7 +70,8 @@ typedef enum {
  *   ERROR      : code = ma_status, turn aborted
  */
 typedef enum {
-    MA_EV_DELTA = 1, MA_EV_TOOL_BEGIN, MA_EV_TOOL_END, MA_EV_DONE, MA_EV_ERROR
+    MA_EV_DELTA = 1, MA_EV_THOUGHT, MA_EV_TOOL_BEGIN, MA_EV_TOOL_PROGRESS,
+    MA_EV_TOOL_END, MA_EV_DONE, MA_EV_ERROR
 } ma_evkind;
 
 typedef struct {
@@ -150,6 +151,7 @@ typedef struct ma_agent {
     uint32_t  turn_seq;              /* user msg seq of in-flight turn   */
     uint32_t  asst_seq;              /* committed assistant msg seq      */
     uint8_t   exec_idx, exec_count;  /* tool execution cursor            */
+    uint8_t   tool_active;           /* async tool started                */
     uint8_t   fin_buf[16];           /* finish_reason accumulation       */
     uint8_t   fin_len;
     /* resumable request builder cursor */
@@ -187,10 +189,12 @@ ma_status ma_agent_step(ma_agent *a);
 bool      ma_agent_poll_event(ma_agent *a, ma_event *out);
 
 ma_state  ma_agent_get_state(const ma_agent *a);
+void      ma_agent_cancel_tool(ma_agent *a);
 
 /* Normalized response injection (used by protocol adapters; the OpenAI SSE
  * path uses these internally too). Only meaningful while AWAIT_RESP. */
 void ma_agent_on_content(ma_agent *a, const uint8_t *d, uint32_t len);
+void ma_agent_on_reasoning(ma_agent *a, const uint8_t *d, uint32_t len);
 void ma_agent_on_tool_id(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);
 void ma_agent_on_tool_name(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);
 void ma_agent_on_tool_args(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len);

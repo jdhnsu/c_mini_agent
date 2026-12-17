@@ -150,6 +150,11 @@ static int scan_str(fast *f, const uint8_t **s, uint32_t *n, int *esc)
 typedef void (*emit_fn)(fast *, const uint8_t *, uint32_t);
 
 static void emit_content(fast *f, const uint8_t *d, uint32_t n) { f->emitted = 1; f->cb->on_content(f->user, d, n); }
+static void emit_reasoning(fast *f, const uint8_t *d, uint32_t n)
+{
+    f->emitted = 1;
+    if (f->cb->on_reasoning) f->cb->on_reasoning(f->user, d, n);
+}
 static void emit_finish(fast *f, const uint8_t *d, uint32_t n)  { f->emitted = 1; f->cb->on_finish(f->user, d, n); }
 static void emit_id(fast *f, const uint8_t *d, uint32_t n)      { f->emitted = 1; f->cb->on_tool_id(f->user, (uint32_t)*f->cur_tc, d, n); }
 static void emit_name(fast *f, const uint8_t *d, uint32_t n)    { f->emitted = 1; f->cb->on_tool_name(f->user, (uint32_t)*f->cur_tc, d, n); }
@@ -568,6 +573,11 @@ static int walk_obj(fast *f, int mode)
             SKIP_ANY(vc);
             break;
         case M_DELTA:
+            if (KM("reasoning_content")) {
+                if (vc == '"') { if (extract_str(f, emit_reasoning)) return -1; }
+                else SKIP_ANY(vc);
+                break;
+            }
             if (KM("content")) {
                 if (vc == '"') { if (extract_str(f, emit_content)) return -1; }
                 else SKIP_ANY(vc);

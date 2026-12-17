@@ -26,7 +26,9 @@ static void n3(void *u, uint32_t i, const uint8_t *d, uint32_t n) { (void)u;(voi
 static void n1(void *u) { (void)u; }
 static void n4(void *u, int64_t v) { (void)u;(void)v; }
 static void n5(void *u, ma_status s) { (void)u;(void)s; }
-static const ma_sse_cb cb = { b_content, n3, n3, n3, n2, n4, n4, n1, n5, NULL };
+static const ma_sse_cb cb = {
+    b_content, n2, n3, n3, n3, n2, n4, n4, n1, n5, NULL
+};
 
 static double now(void)
 {

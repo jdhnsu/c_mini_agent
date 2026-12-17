@@ -80,7 +80,7 @@ static void b_noop3(void *u, uint32_t i, const uint8_t *d, uint32_t n)
 static void b_noop4(void *u, int64_t v) { (void)u; (void)v; }
 static void b_noop5(void *u, ma_status s) { (void)u; (void)s; }
 static const ma_sse_cb bench_cb = {
-    b_content, b_noop3, b_noop3, b_noop3, b_noop2,
+    b_content, b_noop2, b_noop3, b_noop3, b_noop3, b_noop2,
     b_noop4, b_noop4, b_noop, b_noop5, NULL
 };
 

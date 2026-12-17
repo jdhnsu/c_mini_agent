@@ -358,10 +358,50 @@ ma_status ma_http_linux_start(ma_http_linux *client, ma_agent *agent,
     return MA_AGAIN;
 }
 
+static ma_status step_tools(ma_http_async *p)
+{
+    while (ma_agent_get_state(p->agent) == MA_STATE_EXEC_TOOLS) {
+        ma_status st = ma_agent_step(p->agent);
+        if (st == MA_OK || st == MA_AGAIN) {
+            ma_http_ctx events;
+            memset(&events, 0, sizeof(events));
+            events.agent = p->agent;
+            events.on_event = p->on_event;
+            events.event_user = p->event_user;
+            events.result = p->result;
+            if (!drain_events(&events)) return MA_ERR_NET;
+            if (st == MA_AGAIN) return MA_AGAIN;
+            continue;
+        }
+        return st;
+    }
+    return MA_OK;
+}
+
+static ma_status start_next_request(ma_http_linux *client)
+{
+    ma_http_async *p = (ma_http_async *)client->internal;
+    ma_status st;
+    if (p->result) {
+        p->result->requests++;
+        p->result->http_code = 0;
+        p->result->message[0] = '\0';
+    }
+    st = async_configure(client);
+    if (st != MA_OK) {
+        p->status = st;
+        return st;
+    }
+    /* Keep status as MA_AGAIN while the next curl_multi transfer is active. */
+    p->status = MA_AGAIN;
+    return MA_AGAIN;
+}
+
 static ma_status async_finish(ma_http_linux *client, CURLcode code)
 {
     ma_http_async *p = (ma_http_async *)client->internal;
     CURL *curl = (CURL *)client->handle;
+    ma_status st;
     if (!p) return MA_ERR_STATE;
     curl_multi_remove_handle(p->multi, curl);
     p->in_transfer = 0;
@@ -374,29 +414,10 @@ static ma_status async_finish(ma_http_linux *client, CURLcode code)
             set_message(p->result, p->error[0] ? p->error : curl_easy_strerror(code));
         return MA_ERR_NET;
     }
-    while (ma_agent_get_state(p->agent) == MA_STATE_EXEC_TOOLS) {
-        ma_status st = ma_agent_step(p->agent);
-        if (st == MA_OK || st == MA_AGAIN) {
-            ma_http_ctx events;
-            memset(&events, 0, sizeof(events));
-            events.agent = p->agent;
-            events.on_event = p->on_event;
-            events.event_user = p->event_user;
-            events.result = p->result;
-            if (!drain_events(&events)) return MA_ERR_NET;
-            continue;
-        }
-        return st;
-    }
-    if (ma_agent_get_state(p->agent) == MA_STATE_BUILD_REQ) {
-        if (p->result) {
-            p->result->requests++;
-            p->result->http_code = 0;
-            p->result->message[0] = '\0';
-        }
-        p->status = async_configure(client);
-        return p->status == MA_OK ? MA_AGAIN : p->status;
-    }
+    st = step_tools(p);
+    if (st != MA_OK) return st;
+    if (ma_agent_get_state(p->agent) == MA_STATE_BUILD_REQ)
+        return start_next_request(client);
     if (ma_agent_get_state(p->agent) == MA_STATE_IDLE) {
         p->status = MA_OK;
         return MA_OK;
@@ -414,6 +435,24 @@ ma_status ma_http_linux_poll(ma_http_linux *client, uint32_t timeout_ms)
     (void)timeout_ms;
     if (!client || !client->internal) return MA_ERR_STATE;
     p = (ma_http_async *)client->internal;
+    if (!p->in_transfer) {
+        ma_status st = step_tools(p);
+        if (st != MA_OK) {
+            if (st != MA_AGAIN) p->status = st;
+            return st;
+        }
+        if (ma_agent_get_state(p->agent) == MA_STATE_BUILD_REQ)
+            return start_next_request(client);
+        if (ma_agent_get_state(p->agent) == MA_STATE_IDLE) {
+            p->status = MA_OK;
+            return MA_OK;
+        }
+        if (ma_agent_get_state(p->agent) == MA_STATE_ERROR) {
+            p->status = ma_agent_get_error(p->agent);
+            return p->status;
+        }
+        return MA_ERR_STATE;
+    }
     mc = curl_multi_perform(p->multi, &running);
     if (mc != CURLM_OK) return MA_ERR_NET;
     if (running) {
@@ -435,10 +474,7 @@ ma_status ma_http_linux_poll(ma_http_linux *client, uint32_t timeout_ms)
 
 bool ma_http_linux_active(const ma_http_linux *client)
 {
-    const ma_http_async *p;
-    if (!client || !client->internal) return false;
-    p = (const ma_http_async *)client->internal;
-    return p->status == MA_AGAIN;
+    return client && client->internal;
 }
 
 void ma_http_linux_cancel(ma_http_linux *client)

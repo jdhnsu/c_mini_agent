@@ -21,7 +21,7 @@ static ma_status weather_fn(void *user, const uint8_t *args, uint32_t len, ma_to
 static const ma_tool_def tools[] = {
     { "get_weather", "Get weather",
       "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
-      weather_fn, NULL },
+      weather_fn, NULL, NULL, NULL, NULL },
 };
 
 static const uint8_t sys[] = "You are helpful.";
@@ -276,9 +276,13 @@ static void test_gemini_parallel_tools(void)
         if (got == 0) break;
     }
     CHECK(ma_agent_get_state(&a) == MA_STATE_EXEC_TOOLS);
+    CHECK(ma_agent_step(&a) == MA_OK);
+    while (ma_agent_poll_event(&a, &ev))
+        if (ev.kind == MA_EV_TOOL_BEGIN) o.ntools++;
+    CHECK(ma_agent_step(&a) == MA_OK);
+    while (ma_agent_poll_event(&a, &ev))
+        if (ev.kind == MA_EV_TOOL_BEGIN) o.ntools++;
     CHECK(o.ntools == 2);
-    CHECK(ma_agent_step(&a) == MA_OK);
-    CHECK(ma_agent_step(&a) == MA_OK);
     CHECK(ma_agent_get_state(&a) == MA_STATE_BUILD_REQ);
 }
 

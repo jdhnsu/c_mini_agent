@@ -138,6 +138,9 @@ MCU 无需文件系统：将同一格式作为 `const char[]` 放进 Flash，直
   负责 Unicode 输入事件、resize、双缓冲绘制和终端恢复，不再手写 ANSI 重绘。
 - Assistant 消息支持轻量 Markdown：标题、列表、引用、粗体、行内/围栏代码、
   链接和水平线；原始内容保留在 transcript 中。
+- Linux Agent 注册 `bash / read_file / list_dir / search_text`。Bash 采用
+  fork/exec、非阻塞管道、进程组超时/取消和有界输出；TUI 显示运行中工具卡片。
+  当前构建没有工具审批机制，只有在可信本机工作区中运行。
 - Windows / macOS：复用 libcurl，或适配 WinHTTP / Secure Transport。
 - MCU：lwIP + Mbed TLS / BearSSL（裁剪 CA 与 TLS 缓冲）；超低内存芯片可经局域网
   代理网关卸载 TLS 与托管 API Key。

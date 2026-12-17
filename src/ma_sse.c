@@ -12,6 +12,13 @@ static void sink_content(void *user, const ma_json_event *ev)
         s->cb->on_content(s->user, ev->data, ev->len);
 }
 
+static void sink_reasoning(void *user, const ma_json_event *ev)
+{
+    ma_sse *s = (ma_sse *)user;
+    if (ev->type == MA_JEV_STR_DATA && ev->len && s->cb->on_reasoning)
+        s->cb->on_reasoning(s->user, ev->data, ev->len);
+}
+
 static void sink_tc_index(void *user, const ma_json_event *ev)
 {
     ma_sse *s = (ma_sse *)user;
@@ -98,6 +105,10 @@ static void build_paths(ma_sse *s)
     step_key(&p->steps[0], "choices"); step_any(&p->steps[1]);
     step_key(&p->steps[2], "delta");   step_key(&p->steps[3], "content");
     path_set(p, 4, sink_content, s);
+    p = &s->paths[MA_SP_REASONING];
+    step_key(&p->steps[0], "choices"); step_any(&p->steps[1]);
+    step_key(&p->steps[2], "delta"); step_key(&p->steps[3], "reasoning_content");
+    path_set(p, 4, sink_reasoning, s);
     /* choices.*.delta.tool_calls.*.index */
     p = &s->paths[MA_SP_TC_INDEX];
     step_key(&p->steps[0], "choices"); step_any(&p->steps[1]);

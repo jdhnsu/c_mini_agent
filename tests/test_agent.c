@@ -37,10 +37,10 @@ static ma_status failing_fn(void *user, const uint8_t *args, uint32_t len, ma_to
 static const ma_tool_def tools[] = {
     { "get_weather", "Get current weather for a city",
       "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}",
-      weather_fn, NULL },
+      weather_fn, NULL, NULL, NULL, NULL },
     { "always_fails", "A tool that always fails",
       "{\"type\":\"object\",\"properties\":{}}",
-      failing_fn, NULL },
+      failing_fn, NULL, NULL, NULL, NULL },
 };
 
 /* ------------------------------ mock LLM host ---------------------------- */

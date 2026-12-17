@@ -62,10 +62,24 @@ void ma_tui_message(ma_tui *ui, const char *prefix, const char *message)
 
 void ma_tui_begin_assistant(ma_tui *ui)
 {
+    if (ui->thought_open) {
+        ma_tui_append(ui, "\n");
+        ui->thought_open = 0;
+    }
     if (!ui->assistant_open) {
         ma_tui_append(ui, "Assistant: ");
         ui->assistant_open = 1;
     }
+}
+
+void ma_tui_thought(ma_tui *ui, const uint8_t *data, uint32_t len)
+{
+    if (ui->assistant_open) return;
+    if (!ui->thought_open) {
+        ma_tui_append(ui, "Thinking: ");
+        ui->thought_open = 1;
+    }
+    ma_tui_append_bytes(ui, data, len);
 }
 
 void ma_tui_end_assistant(ma_tui *ui)
@@ -74,6 +88,10 @@ void ma_tui_end_assistant(ma_tui *ui)
         ma_tui_append(ui, "\n");
         ui->assistant_open = 0;
     }
+    if (ui->thought_open) {
+        ma_tui_append(ui, "\n");
+        ui->thought_open = 0;
+    }
 }
 
 void ma_tui_clear(ma_tui *ui)
@@ -81,6 +99,7 @@ void ma_tui_clear(ma_tui *ui)
     ui->transcript_len = 0;
     ui->input_len = 0;
     ui->assistant_open = 0;
+    ui->thought_open = 0;
     ui->transcript[0] = '\0';
     ui->input[0] = '\0';
     ui->scroll = 0;
@@ -315,6 +334,8 @@ ma_status ma_tui_render(ma_tui *ui)
     char left[192], right[128];
     uint32_t rows, cols, body_y, body_h, composer_y, composer_h;
     uint32_t visual_rows, first_row, title_len;
+    int32_t card_index = -1;
+    uint32_t i;
     const char *profile = ui->profile ? ui->profile->name : "none";
     const char *model = ui->profile ? ui->profile->model : "-";
     const char *status = ui->busy ? "thinking..." : "ready";
@@ -345,9 +366,13 @@ ma_status ma_tui_render(ma_tui *ui)
         st = draw_text(ui->terminal, cols > 18 ? cols - 18 : 0, 0,
                        18, right, (uint32_t)strlen(right), MA_TUI_ATTR_SELECTED);
     body_y = 2;
-    body_h = rows - 8;
     composer_h = 3;
     composer_y = rows - 5;
+    for (i = 0; i < ui->tool_card_count; i++)
+        if (ui->tools[i].state) card_index = (int32_t)i;
+    if (rows < 12) card_index = -1;
+    body_h = (uint32_t)(rows - (card_index >= 0 ? 12 : 8));
+    if (!body_h) body_h = 1;
     if (st == MA_OK)
         st = fill_row(ui->terminal, 0, 1, cols, 0x2500, MA_TUI_ATTR_DIM);
     visual_rows = paint_wrapped(ui->terminal, ui->transcript,
@@ -358,6 +383,35 @@ ma_status ma_tui_render(ma_tui *ui)
     (void)paint_wrapped(ui->terminal, ui->transcript, ui->transcript_len,
                         1, body_y, cols > 2 ? cols - 2 : 1, body_h,
                         first_row, true, true);
+    if (card_index >= 0) {
+        ma_tui_tool_card *card = &ui->tools[card_index];
+        uint32_t card_y = composer_y - 4;
+        char title[96];
+        int tn = snprintf(title, sizeof(title), "%s  %s",
+            card->name[0] ? card->name : "tool",
+            card->state == 1 ? "running..." :
+            card->state == 2 ? "completed" : "failed");
+        ma_tui_attr status_attr = card->state == 1 ? MA_TUI_ATTR_TOOL :
+                                  card->state == 2 ? MA_TUI_ATTR_USER :
+                                                     MA_TUI_ATTR_ERROR;
+        if (tn < 0) tn = 0;
+        if (st == MA_OK)
+            st = fill_row(ui->terminal, 0, card_y, cols, 0x2500,
+                          MA_TUI_ATTR_DIM);
+        if (st == MA_OK)
+            st = draw_text(ui->terminal, 1, card_y + 1,
+                           cols > 2 ? cols - 2 : 1, title,
+                           (uint32_t)tn < sizeof(title) ? (uint32_t)tn :
+                           (uint32_t)sizeof(title) - 1, status_attr);
+        if (st == MA_OK && card->output_len) {
+            uint32_t rows_used = paint_wrapped(
+                ui->terminal, card->output, card->output_len, 3, card_y + 2,
+                cols > 4 ? cols - 4 : 1, 2, 0, false, false);
+            uint32_t tail = rows_used > 2 ? rows_used - 2 : 0;
+            (void)paint_wrapped(ui->terminal, card->output, card->output_len,
+                3, card_y + 2, cols > 4 ? cols - 4 : 1, 2, tail, true, false);
+        }
+    }
     if (st == MA_OK)
         st = fill_row(ui->terminal, 0, composer_y - 1, cols, 0x2500,
                       MA_TUI_ATTR_DIM);
@@ -426,6 +480,63 @@ void ma_tui_jump_latest(ma_tui *ui)
 {
     ui->scroll = 0;
     ui->follow_tail = 1;
+}
+
+void ma_tui_tool_begin(ma_tui *ui, uint8_t index,
+                       const uint8_t *name, uint32_t len)
+{
+    ma_tui_tool_card *card;
+    if (index >= MA_MAX_TOOL_CALLS) return;
+    if (index == 0) {
+        uint32_t i;
+        for (i = 0; i < MA_MAX_TOOL_CALLS; i++)
+            memset(&ui->tools[i], 0, sizeof(ui->tools[i]));
+        ui->tool_card_count = 0;
+    }
+    card = &ui->tools[index];
+    memset(card, 0, sizeof(*card));
+    if (len >= sizeof(card->name)) len = (uint32_t)sizeof(card->name) - 1;
+    memcpy(card->name, name, len);
+    card->name[len] = '\0';
+    card->state = 1;
+    if (ui->tool_card_count <= index) ui->tool_card_count = index + 1;
+}
+
+void ma_tui_tool_progress(ma_tui *ui, uint8_t index,
+                          const uint8_t *data, uint32_t len)
+{
+    ma_tui_tool_card *card;
+    uint32_t keep;
+    if (index >= MA_MAX_TOOL_CALLS || !len) return;
+    card = &ui->tools[index];
+    if (!card->state) card->state = 1;
+    if (len >= sizeof(card->output) - 1) {
+        data += len - (sizeof(card->output) - 1);
+        len = (uint32_t)sizeof(card->output) - 1;
+        card->output_len = 0;
+    }
+    if (len >= sizeof(card->output) - card->output_len) {
+        keep = (uint32_t)sizeof(card->output) / 2;
+        if (keep > card->output_len) keep = card->output_len;
+        memmove(card->output, card->output + card->output_len - keep, keep);
+        card->output_len = keep;
+    }
+    memcpy(card->output + card->output_len, data, len);
+    card->output_len += len;
+    card->output[card->output_len] = '\0';
+}
+
+void ma_tui_tool_end(ma_tui *ui, uint8_t index, int32_t code)
+{
+    if (index >= MA_MAX_TOOL_CALLS) return;
+    ui->tools[index].state = code < 0 ? 3 : 2;
+    ui->tools[index].code = code;
+}
+
+void ma_tui_tool_clear(ma_tui *ui)
+{
+    memset(ui->tools, 0, sizeof(ui->tools));
+    ui->tool_card_count = 0;
 }
 
 static void erase_codepoint(ma_tui *ui)

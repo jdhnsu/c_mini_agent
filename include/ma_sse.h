@@ -27,6 +27,7 @@ extern "C" {
 
 typedef struct {
     void (*on_content)(void *user, const uint8_t *d, uint32_t len);
+    void (*on_reasoning)(void *user, const uint8_t *d, uint32_t len);
     void (*on_tool_id)(void *user, uint32_t idx, const uint8_t *d, uint32_t len);
     void (*on_tool_name)(void *user, uint32_t idx, const uint8_t *d, uint32_t len);
     void (*on_tool_args)(void *user, uint32_t idx, const uint8_t *d, uint32_t len);
@@ -39,7 +40,7 @@ typedef struct {
 } ma_sse_cb;
 
 enum {
-    MA_SP_CONTENT = 0, MA_SP_TC_INDEX, MA_SP_TC_ID, MA_SP_TC_NAME,
+    MA_SP_CONTENT = 0, MA_SP_REASONING, MA_SP_TC_INDEX, MA_SP_TC_ID, MA_SP_TC_NAME,
     MA_SP_TC_ARGS, MA_SP_FINISH, MA_SP_USAGE_IN, MA_SP_USAGE_OUT,
     MA_SP_COUNT
 };

@@ -4,6 +4,7 @@
 #include "ma_http_linux.h"
 #include "ma_prov.h"
 #include "ma_tui.h"
+#include "ma_tools_linux.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,12 +17,13 @@ typedef struct {
     ma_http_linux http;
     ma_pstream provider_stream;
     ma_profile *profile;
+    ma_linux_tools linux_tools;
     ma_msg slots[24];
     uint8_t text[16384];
     uint8_t request[2048];
     uint8_t line[2048];
     uint8_t draft[8192];
-    uint8_t toolout[256];
+    uint8_t toolout[MA_BASH_OUTPUT_MAX];
     ma_event events[64];
 } tui_session;
 
@@ -67,6 +69,15 @@ static ma_status init_agent(tui_session *session, ma_profile *profile)
     cfg.text_buf = session->text;
     cfg.text_cap = sizeof(session->text);
     cfg.model = profile->model;
+    cfg.system_prompt =
+        (const uint8_t *)"Use local tools when useful. "
+        "Prefer read_file/list_dir/search_text for inspection. "
+        "Use bash for commands and file writes. "
+        "Always state intent in the bash command; inspect output before further steps.";
+    cfg.system_len =
+        (uint32_t)strlen((const char *)cfg.system_prompt);
+    cfg.tools = session->linux_tools.defs;
+    cfg.tool_count = 4;
     cfg.tool_out = session->toolout;
     cfg.tool_out_cap = sizeof(session->toolout);
     cfg.draft_buf = session->draft;
@@ -115,11 +126,14 @@ static int handle_event(void *user, const ma_event *event)
     if (event->kind == MA_EV_DELTA) {
         ma_tui_begin_assistant(ctx->ui);
         ma_tui_append_bytes(ctx->ui, event->data, event->len);
+    } else if (event->kind == MA_EV_THOUGHT) {
+        ma_tui_thought(ctx->ui, event->data, event->len);
     } else if (event->kind == MA_EV_TOOL_BEGIN) {
-        char text[MA_EVENT_PAYLOAD + 1];
-        memcpy(text, event->data, event->len);
-        text[event->len] = '\0';
-        ma_tui_message(ctx->ui, "Tool", text);
+        ma_tui_tool_begin(ctx->ui, event->tool_idx, event->data, event->len);
+    } else if (event->kind == MA_EV_TOOL_PROGRESS) {
+        ma_tui_tool_progress(ctx->ui, event->tool_idx, event->data, event->len);
+    } else if (event->kind == MA_EV_TOOL_END) {
+        ma_tui_tool_end(ctx->ui, event->tool_idx, event->code);
     } else if (event->kind == MA_EV_DONE) {
         ma_tui_end_assistant(ctx->ui);
     } else if (event->kind == MA_EV_ERROR) {
@@ -178,7 +192,7 @@ int main(int argc, char **argv)
     ma_profile profiles[PROFILE_CAP];
     ma_tui_terminal terminal;
     ma_tui ui;
-    tui_session session;
+    static tui_session session;
     const char *config_path = getenv("MA_CONFIG");
     const char *profile_name = argc > 1 ? argv[1] : getenv("MA_PROFILE");
     uint32_t err_line = 0;
@@ -187,6 +201,7 @@ int main(int argc, char **argv)
 
     (void)setlocale(LC_CTYPE, "");
     memset(&session, 0, sizeof(session));
+    if (ma_linux_tools_init(&session.linux_tools) != 4) return 1;
     if (!config_path) config_path = ma_config_default_path();
     if (!config_path) {
         fprintf(stderr, "config not found; set MA_CONFIG or create mini_agent.ini\n");
@@ -232,6 +247,8 @@ int main(int argc, char **argv)
         st = ma_tui_terminal_event(&terminal, &event, 25);
         if (st != MA_OK) break;
 
+        ui.busy = ma_http_linux_active(&session.http) ||
+                   ma_agent_get_state(&session.agent) != MA_STATE_IDLE;
         if (ma_http_linux_active(&session.http)) {
             st = ma_http_linux_poll(&session.http, 10);
             if (st == MA_OK) {
@@ -241,6 +258,7 @@ int main(int argc, char **argv)
                     uint32_t pending_len =
                         (uint32_t)strlen(pending_input);
                     pending_ready = 0;
+                    ma_tui_tool_clear(&ui);
                     ma_tui_message(&ui, "You", pending_input);
                     st = start_request(&ui, &session,
                         (const uint8_t *)pending_input, pending_len);
@@ -256,6 +274,7 @@ int main(int argc, char **argv)
                     tui_http_result.message);
                 ma_tui_message(&ui, "Request error", detail);
                 ui.busy = 0;
+                pending_ready = 0;
                 ma_http_linux_cancel(&session.http);
                 ma_agent_reset(&session.agent);
                 (void)ma_tui_render(&ui);
@@ -324,7 +343,9 @@ int main(int argc, char **argv)
                 ma_http_linux_cancel(&session.http);
                 ui.busy = 0;
                 ma_agent_reset(&session.agent);
+                pending_ready = 0;
                 ma_tui_message(&ui, "System", "request cancelled");
+                (void)ma_tui_render(&ui);
             }
             continue;
         }
@@ -347,17 +368,31 @@ int main(int argc, char **argv)
         submitted[input_len] = '\0';
         ui.input_len = 0;
         ui.input[0] = '\0';
+        if (input_len == 0) {
+            (void)ma_tui_render(&ui);
+            continue;
+        }
 
         if (submitted[0] == '/') {
             if (strcmp(submitted, "/quit") == 0) break;
+            if (ui.busy &&
+                (strcmp(submitted, "/clear") == 0 ||
+                 strncmp(submitted, "/profile ", 9) == 0)) {
+                ma_tui_message(&ui, "System",
+                    "request is running; press Esc to cancel first");
+                (void)ma_tui_render(&ui);
+                continue;
+            }
             if (strcmp(submitted, "/clear") == 0) {
                 ma_agent_reset(&session.agent);
                 ma_tui_clear(&ui);
                 ma_tui_message(&ui, "System", "conversation cleared");
+                (void)ma_tui_render(&ui);
                 continue;
             }
             if (strcmp(submitted, "/profiles") == 0) {
                 show_profiles(&ui, profiles, count);
+                (void)ma_tui_render(&ui);
                 continue;
             }
             if (strncmp(submitted, "/profile ", 9) == 0) {
@@ -365,19 +400,23 @@ int main(int argc, char **argv)
                 if (*name) (void)switch_profile(
                     &ui, &session, profiles, count, name);
                 else ma_tui_message(&ui, "System", "usage: /profile NAME");
+                (void)ma_tui_render(&ui);
                 continue;
             }
             if (strcmp(submitted, "/help") == 0) {
                 ma_tui_message(&ui, "Help",
                     "/profiles, /profile NAME, /clear, /quit; Ctrl+C exits");
+                (void)ma_tui_render(&ui);
                 continue;
             }
             ma_tui_message(&ui, "System", "unknown command; type /help");
+            (void)ma_tui_render(&ui);
             continue;
         }
 
         ma_tui_history_push(&ui, submitted);
-        if (ui.busy) {
+        if (ui.busy || ma_http_linux_active(&session.http) ||
+            ma_agent_get_state(&session.agent) != MA_STATE_IDLE) {
             if (pending_ready) {
                 ma_tui_message(&ui, "System",
                     "a follow-up is already queued; Esc cancels current request");
@@ -391,9 +430,15 @@ int main(int argc, char **argv)
             (void)ma_tui_render(&ui);
             continue;
         }
+        ma_tui_tool_clear(&ui);
         ma_tui_message(&ui, "You", submitted);
         st = start_request(&ui, &session, (const uint8_t *)submitted, input_len);
-        if (st != MA_AGAIN) {
+        if (st == MA_ERR_BUSY || st == MA_ERR_STATE) {
+            (void)snprintf(pending_input, sizeof(pending_input), "%s", submitted);
+            pending_ready = 1;
+            ui.busy = 1;
+            ma_tui_message(&ui, "Queued", submitted);
+        } else if (st != MA_AGAIN) {
             ma_tui_message(&ui, "Error", ma_status_str(st));
             continue;
         }

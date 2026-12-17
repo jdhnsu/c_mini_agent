@@ -82,13 +82,29 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
         else:
-            response = (
+            asks_tool = any(
+                m.get("role") == "user" and m.get("content") == "run-tool"
+                for m in payload.get("messages", [])
+            )
+            has_tool = any(m.get("role") == "tool"
+                           for m in payload.get("messages", []))
+            if asks_tool and not has_tool:
+                response = (
+                    b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+                    b'"id":"bash_1","function":{"name":"bash",'
+                    b'"arguments":"{\\"command\\":\\"printf card-ok\\",'
+                    b'\\"timeout_ms\\":2000}"}}]}}]}\n\n'
+                    b'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n'
+                    b"data: [DONE]\n\n"
+                )
+            else:
+                response = (
                 b'data: {"choices":[{"delta":{"content":"**mock-openai**\\n- item\\n'
                 b'`code` [link](https://example.invalid)"}}]}\n\n'
                 b'data: {"choices":[{"delta":{},"finish_reason":"stop"}],'
                 b'"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
                 b"data: [DONE]\n\n"
-            )
+                )
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(response)))
@@ -226,6 +242,41 @@ try:
             except OSError:
                 break
     assert output.count(b"mock-openai") >= 2, output[-2000:]
+    assert b"Error: busy" not in output
+    os.write(master, b"run-tool\r")
+    deadline = __import__("time").time() + 8
+    while (__import__("time").time() < deadline and
+           (b"card-ok" not in output or output.count(b"mock-openai") < 3)):
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                output.extend(os.read(master, 65536))
+            except OSError:
+                break
+    assert b"card-ok" in output, output[-3000:]
+    assert b"bash" in output, output[-3000:]
+    assert output.count(b"mock-openai") >= 3, output[-3000:]
+    os.write(master, "工具之后\r".encode())
+    deadline = __import__("time").time() + 8
+    while (__import__("time").time() < deadline and
+           output.count(b"mock-openai") < 4):
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                output.extend(os.read(master, 65536))
+            except OSError:
+                break
+    assert output.count(b"mock-openai") >= 4, output[-3000:]
+    assert b"Queued:" not in output, output[-3000:]
+    os.write(master, b"\r\r\r")
+    wait_until = __import__("time").time() + 1
+    while __import__("time").time() < wait_until:
+        ready, _, _ = select.select([master], [], [], 0.05)
+        if ready:
+            try:
+                output.extend(os.read(master, 65536))
+            except OSError:
+                break
     assert b"Error: busy" not in output
     os.write(master, b"/quit\r")
     assert tui.wait(timeout=5) == 0

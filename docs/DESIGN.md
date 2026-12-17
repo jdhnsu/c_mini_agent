@@ -250,6 +250,18 @@ typedef struct {
 * Linux 已实现 `ma_http_linux`：`CURLOPT_READFUNCTION` 从 agent FIFO 分块上传，
   `CURLOPT_WRITEFUNCTION` 把 SSE 分片回灌；事件环背压会先排空再重试解析。
 * 其他桌面端可复用同一 endpoint/header 生成规则并接 libcurl / WinHTTP。
+
+### 8.1 Tool Runtime
+
+* 同步工具保持原有函数签名；异步工具返回 `MA_AGAIN`，由 `poll` 非阻塞
+  推进，`cancel` 负责释放平台资源。
+* `MA_EV_TOOL_BEGIN / PROGRESS / END` 是固定大小、可背压的结构化事件。
+  `TOOL_PROGRESS` 载荷为有限 stdout/stderr 片段，不作为最终 tool_result。
+* 参数通过 `ma_tool_args_*` 按顶层对象字段验证类型、必填项、长度和范围。
+* Linux `bash` 使用独立进程组、合并 stdout/stderr、单调时钟 deadline 和
+  32 KiB 最大输出；只读工具提供分页读取、目录列表和有限文本搜索。
+* 当前版本未实现权限审批。启用 Linux 工具意味着模型可在当前账户下执行
+  命令和修改文件，只应在可信工作区使用。
 * MCU：lwIP + Mbed TLS / BearSSL（裁剪 CA 与 TLS 缓冲）；超低内存芯片可经局域网
   代理网关卸载 TLS 与托管 API Key。
 * 宿主循环：`step → read_request → send → recv → feed_response → poll_event`。

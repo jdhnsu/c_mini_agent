@@ -9,6 +9,7 @@ static int fails = 0;
 
 typedef struct {
     uint8_t content[2048]; uint32_t content_len;
+    uint8_t reasoning[256]; uint32_t reasoning_len;
     uint8_t id[64]; uint32_t id_len;
     uint8_t name[64]; uint32_t name_len;
     uint8_t args[2048]; uint32_t args_len;
@@ -24,6 +25,7 @@ static void app(uint8_t *b, uint32_t *l, uint32_t cap, const uint8_t *d, uint32_
     if (*l + n <= cap) { memcpy(b + *l, d, n); *l += n; }
 }
 static void c_content(void *u, const uint8_t *d, uint32_t n) { sctx *c = u; app(c->content, &c->content_len, sizeof c->content, d, n); }
+static void c_reasoning(void *u, const uint8_t *d, uint32_t n) { sctx *c = u; app(c->reasoning, &c->reasoning_len, sizeof c->reasoning, d, n); }
 static void c_id(void *u, uint32_t i, const uint8_t *d, uint32_t n) { sctx *c = u; c->tc_idx_seen = (int)i; app(c->id, &c->id_len, sizeof c->id, d, n); }
 static void c_name(void *u, uint32_t i, const uint8_t *d, uint32_t n) { sctx *c = u; (void)i; app(c->name, &c->name_len, sizeof c->name, d, n); }
 static void c_args(void *u, uint32_t i, const uint8_t *d, uint32_t n) { sctx *c = u; (void)i; app(c->args, &c->args_len, sizeof c->args, d, n); }
@@ -40,7 +42,8 @@ static bool c_room(void *u, uint32_t need)
 }
 
 static const ma_sse_cb cb = {
-    c_content, c_id, c_name, c_args, c_fin, c_ptok, c_ctok, c_done, c_err, c_room
+    c_content, c_reasoning, c_id, c_name, c_args, c_fin,
+    c_ptok, c_ctok, c_done, c_err, c_room
 };
 
 static const char *stream =
@@ -74,6 +77,7 @@ static void test_stream(void)
             CHECK(!c.err);
             off += n;
         }
+
         CHECK(c.content_len == sizeof(want_content) - 1);
         CHECK(memcmp(c.content, want_content, c.content_len) == 0);
         CHECK(c.id_len == 8 && memcmp(c.id, "call_abc", 8) == 0);
@@ -83,6 +87,24 @@ static void test_stream(void)
         CHECK(c.ptok == 11 && c.ctok == 22);
         CHECK(c.done == 1 && c.err == 0 && c.tc_idx_seen == 0);
     }
+}
+
+static void test_reasoning_content(void)
+{
+    const char *s =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
+        "data: [DONE]\n";
+    uint8_t line[256];
+    ma_sse parser;
+    sctx c;
+    uint32_t got;
+    memset(&c, 0, sizeof(c));
+    ma_sse_init(&parser, line, sizeof(line), &cb, &c);
+    got = ma_sse_feed(&parser, (const uint8_t *)s, (uint32_t)strlen(s));
+    CHECK(got == strlen(s));
+    CHECK(c.reasoning_len == 8 &&
+          memcmp(c.reasoning, "thinking", 8) == 0);
+    CHECK(c.done && !c.err);
 }
 
 static void test_backpressure(void)
@@ -212,6 +234,7 @@ int main(void)
     test_bad_json();
     test_fast_fallback();
     test_random_fragmentation();
+    test_reasoning_content();
     if (fails) { printf("test_sse: %d FAILURES\n", fails); return 1; }
     printf("test_sse: all passed\n");
     return 0;

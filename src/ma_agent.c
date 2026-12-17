@@ -82,6 +82,12 @@ void ma_agent_on_content(ma_agent *a, const uint8_t *d, uint32_t len)
         agent_fail(a, MA_ERR_FULL);
 }
 
+void ma_agent_on_reasoning(ma_agent *a, const uint8_t *d, uint32_t len)
+{
+    if (!a->err && ma_agent_push_event(a, MA_EV_THOUGHT, 0, 0, d, len) != MA_OK)
+        agent_fail(a, MA_ERR_FULL);
+}
+
 void ma_agent_on_tool_id(ma_agent *a, uint32_t idx, const uint8_t *d, uint32_t len)
 {
     if (a->err || idx >= MA_MAX_TOOL_CALLS) return;
@@ -134,18 +140,9 @@ static void finalize_turn(ma_agent *a)
     a->finalized = 1;
 
     if (a->draft.tc_count) {
-        uint8_t i;
         a->exec_idx = 0;
         a->exec_count = a->draft.tc_count;
         a->state = MA_STATE_EXEC_TOOLS;
-        for (i = 0; i < a->exec_count; i++) {
-            if (ma_agent_push_event(a, MA_EV_TOOL_BEGIN, i, 0,
-                                    a->draft.tc[i].name,
-                                    a->draft.tc[i].name_len) != MA_OK) {
-                agent_fail(a, MA_ERR_FULL);
-                return;
-            }
-        }
     } else {
         ma_agent_push_event(a, MA_EV_DONE, 0, 0, a->fin_buf, a->fin_len);
         a->state = MA_STATE_IDLE;
@@ -162,6 +159,7 @@ bool ma_agent_event_room(ma_agent *a, uint32_t need)
 
 /* trampolines adapting the typed API to the ma_sse_cb (void* user) shape */
 static void t_content(void *u, const uint8_t *d, uint32_t n) { ma_agent_on_content((ma_agent *)u, d, n); }
+static void t_reasoning(void *u, const uint8_t *d, uint32_t n) { ma_agent_on_reasoning((ma_agent *)u, d, n); }
 static void t_tool_id(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_id((ma_agent *)u, i, d, n); }
 static void t_tool_name(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_name((ma_agent *)u, i, d, n); }
 static void t_tool_args(void *u, uint32_t i, const uint8_t *d, uint32_t n) { ma_agent_on_tool_args((ma_agent *)u, i, d, n); }
@@ -172,7 +170,7 @@ static void t_done(void *u) { ma_agent_on_done((ma_agent *)u); }
 static void t_error(void *u, ma_status st) { ma_agent_on_error((ma_agent *)u, st); }
 
 static const ma_sse_cb agent_sse_cb = {
-    t_content, t_tool_id, t_tool_name, t_tool_args,
+    t_content, t_reasoning, t_tool_id, t_tool_name, t_tool_args,
     t_finish, t_prompt, t_completion, t_done, t_error, ev_room
 };
 
@@ -238,6 +236,7 @@ ma_status ma_agent_init(ma_agent *a, const ma_agent_cfg *cfg)
 
 void ma_agent_reset(ma_agent *a)
 {
+    ma_agent_cancel_tool(a);
     ma_ctx_clear(&a->ctx);
     ma_sse_reset(&a->sse);
 #ifdef MA_ENABLE_PROVIDERS
@@ -262,6 +261,7 @@ void ma_agent_reset(ma_agent *a)
     a->finalized = 0;
     a->fin_len = 0;
     a->exec_idx = 0; a->exec_count = 0;
+    a->tool_active = 0;
     a->turns = 0; a->tool_runs = 0;
     a->bytes_in = 0; a->bytes_out = 0;
     a->prompt_tokens = 0; a->completion_tokens = 0;
@@ -334,45 +334,13 @@ ma_status ma_agent_get_error(const ma_agent *a) { return (ma_status)a->err; }
 
 /* ------------------------------ the loop -------------------------------- */
 
-static void exec_one_tool(ma_agent *a)
+static void finish_one_tool(ma_agent *a, ma_status st,
+                            const uint8_t *result, uint32_t result_len)
 {
     ma_msg *m = ma_ctx_find(&a->ctx, a->asst_seq);
     const ma_tc_ref *tc;
-    const ma_tool_def *def;
-    const uint8_t *result;
-    uint32_t result_len;
-    ma_status st = MA_OK;
-    ma_tool_io io;
-    uint8_t errbuf[48];
-
     if (!m) { agent_fail(a, MA_ERR_STATE); return; }
     tc = &m->tc[a->exec_idx];
-    def = ma_tools_find(&a->tools, a->ctx.arena.buf + tc->name_off, tc->name_len);
-
-    io.out = a->tool_out;
-    io.out_cap = a->tool_out_cap;
-    io.out_len = 0;
-    if (def) {
-        st = def->fn(def->user, a->ctx.arena.buf + tc->args_off, tc->args_len, &io);
-        if (st == MA_OK && io.out_len > a->tool_out_cap) st = MA_ERR_OVERFLOW;
-    } else {
-        st = MA_ERR_TOOL;
-    }
-
-    if (st == MA_OK) {
-        result = a->tool_out;
-        result_len = io.out_len;
-    } else {
-        /* feed the failure back to the model so it can recover (ReAct) */
-        const char *msg = def ? "tool error: " : "unknown tool: ";
-        uint32_t n = (uint32_t)strlen(msg);
-        uint32_t sn = (uint32_t)strlen(ma_status_str(st));
-        if (n + sn > sizeof(errbuf)) sn = sizeof(errbuf) - n;
-        memcpy(errbuf, msg, n);
-        memcpy(errbuf + n, ma_status_str(st), sn);
-        result = errbuf;
-        result_len = n + sn;
-    }
 
     if (ma_ctx_add_tool_result(&a->ctx, a->ctx.arena.buf + tc->id_off,
                                tc->id_len, result, result_len) != MA_OK) {
@@ -384,6 +352,7 @@ static void exec_one_tool(ma_agent *a)
                         a->ctx.arena.buf + tc->name_off, tc->name_len);
     a->tool_runs++;
     a->exec_idx++;
+    a->tool_active = 0;
     if (a->exec_idx == a->exec_count) {
         uint8_t i;
         memset(&a->b, 0, sizeof(a->b));
@@ -406,6 +375,93 @@ static void exec_one_tool(ma_agent *a)
     }
 }
 
+static void exec_one_tool(ma_agent *a)
+{
+    ma_msg *m = ma_ctx_find(&a->ctx, a->asst_seq);
+    const ma_tc_ref *tc;
+    const ma_tool_def *def;
+    ma_tool_io io;
+    ma_status st;
+    uint8_t errbuf[192];
+    uint32_t errlen = 0;
+
+    if (!m) { agent_fail(a, MA_ERR_STATE); return; }
+    tc = &m->tc[a->exec_idx];
+    def = ma_tools_find(&a->tools, a->ctx.arena.buf + tc->name_off, tc->name_len);
+    memset(&io, 0, sizeof(io));
+    io.out = a->tool_out;
+    io.out_cap = a->tool_out_cap;
+
+    if (!def) {
+        const char *msg = "unknown tool: ";
+        errlen = (uint32_t)strlen(msg);
+        memcpy(errbuf, msg, errlen);
+        {
+            uint32_t n = tc->name_len;
+            if (n > sizeof(errbuf) - errlen) n = (uint32_t)sizeof(errbuf) - errlen;
+            memcpy(errbuf + errlen, a->ctx.arena.buf + tc->name_off, n);
+            errlen += n;
+        }
+        finish_one_tool(a, MA_ERR_TOOL, errbuf, errlen);
+        return;
+    }
+
+    if (!a->tool_active && def->validate) {
+        st = def->validate(def->user, a->ctx.arena.buf + tc->args_off,
+                           tc->args_len, (char *)errbuf, sizeof(errbuf));
+        if (st != MA_OK) {
+            static const uint8_t prefix[] = "invalid arguments: ";
+            uint32_t n = (uint32_t)strlen((const char *)errbuf);
+            if (n > sizeof(errbuf) - sizeof(prefix)) n =
+                (uint32_t)sizeof(errbuf) - (uint32_t)sizeof(prefix);
+            memmove(errbuf + sizeof(prefix) - 1, errbuf, n);
+            memcpy(errbuf, prefix, sizeof(prefix) - 1);
+            finish_one_tool(a, st, errbuf, n + sizeof(prefix) - 1);
+            return;
+        }
+    }
+
+    if (!a->tool_active)
+        ma_agent_push_event(a, MA_EV_TOOL_BEGIN, a->exec_idx, 0,
+                            a->ctx.arena.buf + tc->name_off, tc->name_len);
+    st = a->tool_active ? def->poll(def->user, &io) :
+                          def->fn(def->user, a->ctx.arena.buf + tc->args_off,
+                                  tc->args_len, &io);
+    if (io.out_len > io.out_cap) { st = MA_ERR_OVERFLOW; io.out_len = io.out_cap; }
+    if (st == MA_AGAIN) {
+        if (!def->poll) {
+            finish_one_tool(a, MA_ERR_STATE,
+                            (const uint8_t *)"tool returned again without poll callback",
+                            43);
+            return;
+        }
+        a->tool_active = 1;
+        if (io.out_len)
+            ma_agent_push_event(a, MA_EV_TOOL_PROGRESS, a->exec_idx,
+                                io.exit_code, io.out, io.out_len);
+        return;
+    }
+    if (st == MA_OK) {
+        finish_one_tool(a, MA_OK, io.out, io.out_len);
+        return;
+    }
+    errlen = (uint32_t)strlen("tool error: ");
+    memcpy(errbuf, "tool error: ", errlen);
+    {
+        uint32_t n = (uint32_t)strlen(ma_status_str(st));
+        if (n > sizeof(errbuf) - errlen) n = (uint32_t)sizeof(errbuf) - errlen;
+        memcpy(errbuf + errlen, ma_status_str(st), n);
+        errlen += n;
+    }
+    if (io.out_len) {
+        uint32_t n = io.out_len;
+        if (n > sizeof(errbuf) - errlen) n = (uint32_t)sizeof(errbuf) - errlen;
+        if (n) { errbuf[errlen++] = ':'; if (n > 1) n--; }
+        if (n) { memcpy(errbuf + errlen, io.out, n); errlen += n; }
+    }
+    finish_one_tool(a, st, errbuf, errlen);
+}
+
 ma_status ma_agent_step(ma_agent *a)
 {
     if (a->err) return a->err;
@@ -422,4 +478,18 @@ ma_status ma_agent_step(ma_agent *a)
     default:
         return MA_OK;
     }
+}
+
+void ma_agent_cancel_tool(ma_agent *a)
+{
+    ma_msg *m;
+    const ma_tc_ref *tc;
+    const ma_tool_def *def;
+    if (!a || a->state != MA_STATE_EXEC_TOOLS || !a->tool_active) return;
+    m = ma_ctx_find(&a->ctx, a->asst_seq);
+    if (!m || a->exec_idx >= m->tc_count) return;
+    tc = &m->tc[a->exec_idx];
+    def = ma_tools_find(&a->tools, a->ctx.arena.buf + tc->name_off, tc->name_len);
+    if (def && def->cancel) def->cancel(def->user);
+    a->tool_active = 0;
 }

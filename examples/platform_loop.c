@@ -26,7 +26,7 @@ static ma_status weather_fn(void *user, const uint8_t *args, uint32_t len, ma_to
 static const ma_tool_def tools[] = {
     { "get_weather", "Get current weather",
       "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
-      weather_fn, NULL },
+      weather_fn, NULL, NULL, NULL, NULL },
 };
 
 /* ---------------- mock transport (stands in for socket/TLS) ---------------- */
